@@ -1,36 +1,47 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Flippy
 
-## Getting Started
+Monitor najnowszych ogłoszeń iPhone z OLX. Aplikacja rozpoznaje model telefonu, filtruje ceny, zapisuje okazje w Cloud Firestore i wysyła powiadomienia przez Pushover.
 
-First, run the development server:
+## Wymagania
+
+- Node.js 22 lub nowszy
+- projekt Firebase z utworzoną bazą Cloud Firestore (Native mode)
+- konto i aplikacja Pushover
+
+## Konfiguracja lokalna
+
+Skopiuj `.env.example` do `.env.local` i uzupełnij wartości z pliku konta serwisowego Firebase oraz panelu Pushover.
 
 ```bash
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Nie commituj `.env.local` ani pliku JSON konta serwisowego.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Publikacja na Vercel
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+1. Zaimportuj repozytorium jako projekt Next.js.
+2. W `Settings → Environment Variables` dodaj wszystkie zmienne z `.env.example` dla środowiska Production.
+3. Wartość `FIREBASE_PRIVATE_KEY` wklej w całości, razem z `BEGIN PRIVATE KEY` i `END PRIVATE KEY`. Obsługiwane są prawdziwe nowe linie oraz zapis `\n`.
+4. Wdróż projekt ponownie po zapisaniu zmiennych.
+5. Otwórz stronę produkcyjną. Przeglądarka uruchamia monitor co 30 sekund, gdy karta jest otwarta.
 
-## Learn More
+## Kontrola po wdrożeniu
 
-To learn more about Next.js, take a look at the following resources:
+- `GET /api/offers` powinien zwrócić `200` i tablicę ofert.
+- `GET /api/deals` powinien zwrócić `200` i tablicę okazji.
+- `POST /api/monitor` jest wywoływany przez stronę z tej samej domeny.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Pierwsze uruchomienie monitora inicjalizuje stan bez wysyłania starych ofert. Następne sprawdzenia zapisują w `processedOffers` wyłącznie oferty spełniające aktywne alerty cenowe.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Wymagane zmienne
 
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```env
+FIREBASE_PROJECT_ID=
+FIREBASE_CLIENT_EMAIL=
+FIREBASE_PRIVATE_KEY=
+PUSHOVER_APP_TOKEN=
+PUSHOVER_USER_KEY=
+IPHONE_ALERTS_JSON={"iPhone 13":1000}
+```
