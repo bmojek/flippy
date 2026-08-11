@@ -124,7 +124,7 @@ export default function OffersDashboard() {
       await fetch("/api/monitor", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rules: Object.fromEntries(rulesRef.current.map((rule) => [rule.model, rule.maxPrice])) }),
+        body: JSON.stringify({}),
         cache: "no-store",
       });
       await loadDeals();

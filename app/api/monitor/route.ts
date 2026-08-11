@@ -1,7 +1,7 @@
 import { getLatestOffers } from "@/lib/olx";
 import {
-  acquireLock, forget, getAlertRules, getSignature, initialize, isInitialized,
-  markNotified, markSeen, releaseLock, setAlertRules, setSignature,
+  forget, getAlertRules, getSignature, initialize, isInitialized,
+  markNotified, markSeen, setAlertRules, setSignature,
 } from "@/lib/monitor-store";
 import { sendPush } from "@/lib/pushover";
 
@@ -15,26 +15,21 @@ function validRules(value: Record<string, unknown>): Record<string, number> {
   ));
 }
 
-async function loadRules(override?: Record<string, unknown>) {
-  if (override) {
-    const parsed = validRules(override);
-    await setAlertRules(parsed);
-    return parsed;
-  }
+async function loadRules() {
   const stored = await getAlertRules();
   if (stored) return stored;
+
   const raw = process.env.IPHONE_ALERTS_JSON;
-  if (!raw) throw new Error("Brak IPHONE_ALERTS_JSON.");
-  return validRules(JSON.parse(raw) as Record<string, unknown>);
+  if (!raw) throw new Error("Brak alertów w bazie i brak IPHONE_ALERTS_JSON.");
+
+  const parsed = validRules(JSON.parse(raw) as Record<string, unknown>);
+  await setAlertRules(parsed);
+  return parsed;
 }
 
-async function runMonitor(overrideRules?: Record<string, unknown>) {
-  let locked = false;
+async function runMonitor() {
   try {
-    locked = await acquireLock();
-    if (!locked) return Response.json({ ok: true, skipped: "Monitor już pracuje." }, { status: 202 });
-
-    const alertRules = await loadRules(overrideRules);
+    const alertRules = await loadRules();
     const offers = await getLatestOffers();
     const signature = offers.map((offer) => `${offer.id}:${offer.priceValue}`).join("|");
 
@@ -66,8 +61,6 @@ async function runMonitor(overrideRules?: Record<string, unknown>) {
   } catch (error) {
     const message = error instanceof Error ? error.message : "Nieznany błąd monitora.";
     return Response.json({ ok: false, error: message }, { status: 500 });
-  } finally {
-    if (locked) try { await releaseLock(); } catch { /* Lock expires automatically. */ }
   }
 }
 
@@ -77,6 +70,6 @@ export async function POST(request: Request) {
   if (!origin || !host || new URL(origin).host !== host) {
     return Response.json({ error: "Dozwolone są tylko wywołania z tej strony." }, { status: 403 });
   }
-  const body = await request.json().catch(() => ({})) as { rules?: Record<string, unknown> };
-  return runMonitor(body.rules);
+  await request.json().catch(() => ({}));
+  return runMonitor();
 }

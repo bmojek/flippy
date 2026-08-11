@@ -6,34 +6,6 @@ import { firestore } from "./firebase-admin";
 const monitorRef = () => firestore().collection("flippyConfig").doc("monitor");
 const rulesRef = () => firestore().collection("flippyConfig").doc("alertRules");
 const offerRef = (id: string) => firestore().collection("processedOffers").doc(id);
-let lockOwner: string | null = null;
-
-export async function acquireLock() {
-  const db = firestore();
-  const ref = db.collection("flippyConfig").doc("monitorLock");
-  const owner = crypto.randomUUID();
-  const acquired = await db.runTransaction(async (transaction) => {
-    const snapshot = await transaction.get(ref);
-    const expiresAt = snapshot.data()?.expiresAt as Timestamp | undefined;
-    if (snapshot.exists && expiresAt && expiresAt.toMillis() > Date.now()) return false;
-    transaction.set(ref, { owner, expiresAt: Timestamp.fromMillis(Date.now() + 25_000) });
-    return true;
-  });
-  if (acquired) lockOwner = owner;
-  return acquired;
-}
-
-export async function releaseLock() {
-  if (!lockOwner) return;
-  const owner = lockOwner;
-  lockOwner = null;
-  const db = firestore();
-  const ref = db.collection("flippyConfig").doc("monitorLock");
-  await db.runTransaction(async (transaction) => {
-    const snapshot = await transaction.get(ref);
-    if (snapshot.data()?.owner === owner) transaction.delete(ref);
-  });
-}
 
 export async function isInitialized() {
   return (await monitorRef().get()).data()?.initialized === true;
