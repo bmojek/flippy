@@ -24,6 +24,106 @@ const headers = {
   "user-agent":
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
 };
+const FALLBACK_PROXY_URL =
+  process.env.OLX_PROXY_URL?.trim() || "https://r.jina.ai/http://";
+
+function buildProxyUrl(url: string): string {
+  return `${FALLBACK_PROXY_URL}${url.replace(/^https?:\/\//, "")}`;
+}
+
+function parseJsonPayload(payload: string): { data?: unknown[] } | null {
+  if (!payload?.trim()) return null;
+  const text = payload.trim();
+
+  try {
+    return JSON.parse(text) as { data?: unknown[] };
+  } catch {
+    // ignore
+  }
+
+  const openBrace = text.indexOf("{");
+  const closeBrace = text.lastIndexOf("}");
+  const openBracket = text.indexOf("[");
+  const closeBracket = text.lastIndexOf("]");
+
+  const start = Math.min(
+    openBrace >= 0 ? openBrace : Number.POSITIVE_INFINITY,
+    openBracket >= 0 ? openBracket : Number.POSITIVE_INFINITY,
+  );
+  const end = Math.max(
+    closeBrace >= 0 ? closeBrace : Number.NEGATIVE_INFINITY,
+    closeBracket >= 0 ? closeBracket : Number.NEGATIVE_INFINITY,
+  );
+
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+    return null;
+  }
+
+  try {
+    return JSON.parse(text.slice(start, end + 1)) as { data?: unknown[] };
+  } catch {
+    return null;
+  }
+}
+
+async function readJsonPayload(response: Response): Promise<{ data?: unknown[] }> {
+  const contentType = response.headers.get("content-type") ?? "";
+  if (contentType.includes("application/json")) {
+    return (await response.json()) as { data?: unknown[] };
+  }
+
+  const payloadText = await response.text();
+  const payload = parseJsonPayload(payloadText);
+  if (payload) return payload;
+
+  throw new Error("OLX zmienił format odpowiedzi i nie udało się odczytać ofert.");
+}
+
+async function fetchOlxPayload(): Promise<{ data?: unknown[] }> {
+  try {
+    const directResponse = await fetch(OLX_API_URL, {
+      headers: {
+        ...headers,
+        accept: "application/json",
+        "cache-control": "no-cache, no-store, max-age=0",
+        pragma: "no-cache",
+      },
+      cache: "no-store",
+      signal: AbortSignal.timeout(12_000),
+    });
+
+    if (directResponse.ok) {
+      return readJsonPayload(directResponse);
+    }
+
+    if (directResponse.status !== 403 && directResponse.status !== 429) {
+      throw new Error(`OLX odpowiedział kodem ${directResponse.status}.`);
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("OLX odpowiedział kodem")) {
+      throw error;
+    }
+  }
+
+  const proxyResponse = await fetch(buildProxyUrl(OLX_API_URL), {
+    headers: {
+      accept: "text/plain,application/json,*/*;q=0.8",
+      "accept-language": headers["accept-language"],
+      "user-agent": headers["user-agent"],
+      "cache-control": "no-cache, no-store, max-age=0",
+      pragma: "no-cache",
+    },
+    cache: "no-store",
+    signal: AbortSignal.timeout(15_000),
+  });
+
+  if (!proxyResponse.ok) {
+    throw new Error(`OLX odpowiedział kodem ${proxyResponse.status}.`);
+  }
+
+  return readJsonPayload(proxyResponse);
+}
+
 function text(v: unknown): string {
   if (typeof v === "string" || typeof v === "number") return String(v).trim();
   if (v && typeof v === "object") {
@@ -123,19 +223,7 @@ function collect(v: unknown, out: Offer[], seen = new Set<unknown>()) {
     collect(child, out, seen);
 }
 export async function getLatestOffers(): Promise<Offer[]> {
-  const response = await fetch(OLX_API_URL, {
-    headers: {
-      ...headers,
-      accept: "application/json",
-      "cache-control": "no-cache, no-store, max-age=0",
-      pragma: "no-cache",
-    },
-    cache: "no-store",
-    signal: AbortSignal.timeout(12_000),
-  });
-  if (!response.ok)
-    throw new Error(`OLX odpowiedział kodem ${response.status}.`);
-  const payload = await response.json() as { data?: unknown[] };
+  const payload = await fetchOlxPayload();
   const offers: Offer[] = [];
   collect(payload.data ?? [], offers);
   const unique = [
