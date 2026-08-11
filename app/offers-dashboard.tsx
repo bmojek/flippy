@@ -8,7 +8,6 @@ import { IPHONE_MODELS } from "@/lib/iphone-model";
 
 type ApiResult = { offers: Offer[]; fetchedAt?: string; error?: string };
 type AlertRule = { model: string; maxPrice: number };
-const RULES_KEY = "flippy-alert-rules";
 const SEEN_KEY = "flippy-seen-offers";
 
 function dateLabel(value: string | null) {
@@ -88,16 +87,44 @@ export default function OffersDashboard() {
     } catch { /* The next interval retries. */ }
   }, []);
 
+  const persistRules = useCallback(async (nextRules: AlertRule[]) => {
+    rulesRef.current = nextRules;
+    setRules(nextRules);
+    try {
+      await fetch("/api/alert-rules", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rules: Object.fromEntries(nextRules.map((rule) => [rule.model, rule.maxPrice])) }),
+        cache: "no-store",
+      });
+    } catch {
+      // The next sync attempt will retry saving rules.
+    }
+  }, []);
+
+  const loadRules = useCallback(async () => {
+    try {
+      const response = await fetch("/api/alert-rules", { cache: "no-store" });
+      const result = await response.json() as { rules?: AlertRule[] };
+      if (!response.ok) throw new Error("Failed");
+      const nextRules = result.rules ?? [];
+      rulesRef.current = nextRules;
+      setRules(nextRules);
+      return nextRules;
+    } catch {
+      const fallback = [] as AlertRule[];
+      rulesRef.current = fallback;
+      setRules(fallback);
+      return fallback;
+    }
+  }, []);
+
   const triggerMonitor = useCallback(async () => {
-    const serverRules = Object.fromEntries(
-      rulesRef.current.map((rule) => [rule.model, rule.maxPrice]),
-    );
-    const hasLocalRules = localStorage.getItem(RULES_KEY) !== null;
     try {
       await fetch("/api/monitor", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(hasLocalRules ? { rules: serverRules } : {}),
+        body: JSON.stringify({ rules: Object.fromEntries(rulesRef.current.map((rule) => [rule.model, rule.maxPrice])) }),
         cache: "no-store",
       });
       await loadDeals();
@@ -108,19 +135,14 @@ export default function OffersDashboard() {
 
   useEffect(() => {
     try {
-      const storedRules = JSON.parse(
-        localStorage.getItem(RULES_KEY) || "[]",
-      ) as AlertRule[];
-      rulesRef.current = storedRules;
-      window.setTimeout(() => setRules(storedRules), 0);
       seenRef.current = new Set(
         JSON.parse(localStorage.getItem(SEEN_KEY) || "[]") as string[],
       );
     } catch {
-      localStorage.removeItem(RULES_KEY);
       localStorage.removeItem(SEEN_KEY);
     }
     const initial = window.setTimeout(() => void load(), 0);
+    const initialRules = window.setTimeout(() => void loadRules(), 0);
     const initialDeals = window.setTimeout(() => void loadDeals(), 200);
     const initialMonitor = window.setTimeout(() => void triggerMonitor(), 1_000);
     const timer = window.setInterval(load, 60_000);
@@ -128,13 +150,14 @@ export default function OffersDashboard() {
     const dealsTimer = window.setInterval(loadDeals, 30_000);
     return () => {
       window.clearTimeout(initial);
+      window.clearTimeout(initialRules);
       window.clearTimeout(initialDeals);
       window.clearTimeout(initialMonitor);
       window.clearInterval(timer);
       window.clearInterval(monitorTimer);
       window.clearInterval(dealsTimer);
     };
-  }, [load, loadDeals, triggerMonitor]);
+  }, [load, loadDeals, loadRules, persistRules, triggerMonitor]);
 
   const visible = useMemo(
     () =>
@@ -162,17 +185,13 @@ export default function OffersDashboard() {
       ...rules.filter((rule) => rule.model !== ruleModel),
       { model: ruleModel, maxPrice: value },
     ];
-    setRules(next);
-    rulesRef.current = next;
-    localStorage.setItem(RULES_KEY, JSON.stringify(next));
+    void persistRules(next);
     setRulePrice("");
     void triggerMonitor();
   }
   function removeRule(target: string) {
     const next = rules.filter((rule) => rule.model !== target);
-    setRules(next);
-    rulesRef.current = next;
-    localStorage.setItem(RULES_KEY, JSON.stringify(next));
+    void persistRules(next);
     void triggerMonitor();
   }
   async function enableNotifications() {
