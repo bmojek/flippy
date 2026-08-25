@@ -1,7 +1,7 @@
 import { getLatestOffers } from "@/lib/olx";
 import {
   forget, getAlertRules, getSignature, initialize, isInitialized,
-  markNotified, markSeen, setAlertRules, setSignature,
+  markSeen, setAlertRules, setSignature,
 } from "@/lib/monitor-store";
 import { sendPush } from "@/lib/pushover";
 
@@ -53,7 +53,6 @@ async function runMonitor() {
         await forget(offer.id);
         throw error;
       }
-      await markNotified(offer.id);
       sent.push({ id: offer.id, model: offer.model, price: offer.priceValue });
     }
     await setSignature(signature);
