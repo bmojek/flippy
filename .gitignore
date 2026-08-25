@@ -20,9 +20,6 @@
 # production
 /build
 
-# local runtime data
-/data/flippy.json
-
 # misc
 .DS_Store
 *.pem

@@ -19,7 +19,9 @@ function toArrayRules(value: Record<string, number> | null): Array<{ model: stri
 function sameOrigin(request: Request) {
   const origin = request.headers.get("origin");
   const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
-  return Boolean(origin && host && new URL(origin).host === host);
+  if (!host) return false;
+  if (!origin) return request.method === "GET";
+  return new URL(origin).host === host;
 }
 
 export async function GET(request: Request) {

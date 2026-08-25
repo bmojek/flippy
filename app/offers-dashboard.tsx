@@ -28,8 +28,7 @@ export default function OffersDashboard() {
   const [minPrice, setMinPrice] = useState("");
   const [maxPrice, setMaxPrice] = useState("");
   const [rules, setRules] = useState<AlertRule[]>([]);
-  const [ruleModel, setRuleModel] = useState<string>(IPHONE_MODELS[9]);
-  const [rulePrice, setRulePrice] = useState("");
+  const [draftPrices, setDraftPrices] = useState<Record<string, string>>({});
   const [flash, setFlash] = useState<string | null>(null);
   const [deals, setDeals] = useState<Deal[]>([]);
   const rulesRef = useRef<AlertRule[]>([]);
@@ -91,14 +90,16 @@ export default function OffersDashboard() {
     rulesRef.current = nextRules;
     setRules(nextRules);
     try {
-      await fetch("/api/alert-rules", {
+      const response = await fetch("/api/alert-rules", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ rules: Object.fromEntries(nextRules.map((rule) => [rule.model, rule.maxPrice])) }),
         cache: "no-store",
       });
+      if (!response.ok) throw new Error("Nie udało się zapisać cen.");
+      setFlash("Ceny alertów zostały zapisane dla wszystkich użytkowników.");
     } catch {
-      // The next sync attempt will retry saving rules.
+      setFlash("Nie udało się zapisać cen alertów.");
     }
   }, []);
 
@@ -110,11 +111,13 @@ export default function OffersDashboard() {
       const nextRules = result.rules ?? [];
       rulesRef.current = nextRules;
       setRules(nextRules);
+      setDraftPrices(Object.fromEntries(nextRules.map((rule) => [rule.model, String(rule.maxPrice)])));
       return nextRules;
     } catch {
       const fallback = [] as AlertRule[];
       rulesRef.current = fallback;
       setRules(fallback);
+      setDraftPrices({});
       return fallback;
     }
   }, []);
@@ -178,20 +181,20 @@ export default function OffersDashboard() {
     [data.offers, model, minPrice, maxPrice],
   );
 
-  function addRule() {
-    const value = Number(rulePrice);
+  function saveRule(targetModel: string) {
+    const value = Number(draftPrices[targetModel]);
     if (!value || value < 1) return;
     const next = [
-      ...rules.filter((rule) => rule.model !== ruleModel),
-      { model: ruleModel, maxPrice: value },
+      ...rules.filter((rule) => rule.model !== targetModel),
+      { model: targetModel, maxPrice: value },
     ];
     void persistRules(next);
-    setRulePrice("");
     void triggerMonitor();
   }
   function removeRule(target: string) {
     const next = rules.filter((rule) => rule.model !== target);
     void persistRules(next);
+    setDraftPrices((current) => ({ ...current, [target]: "" }));
     void triggerMonitor();
   }
   async function enableNotifications() {
@@ -304,31 +307,36 @@ export default function OffersDashboard() {
             <span>02</span>
             <h2>Alerty cenowe</h2>
           </div>
-          <div className="alertForm">
-            <select
-              value={ruleModel}
-              onChange={(e) => setRuleModel(e.target.value)}
-            >
-              {IPHONE_MODELS.map((item) => (
-                <option key={item}>{item}</option>
-              ))}
-            </select>
-            <input
-              inputMode="numeric"
-              value={rulePrice}
-              onChange={(e) => setRulePrice(e.target.value.replace(/\D/g, ""))}
-              placeholder="Maks. cena zł"
-            />
-            <button onClick={addRule}>Dodaj alert</button>
-          </div>
-          <div className="rules">
-            {rules.map((rule) => (
-              <span key={rule.model}>
-                {rule.model} ≤ {rule.maxPrice.toLocaleString("pl-PL")} zł{" "}
-                <button onClick={() => removeRule(rule.model)}>×</button>
-              </span>
-            ))}
-            {!rules.length && <small>Nie masz jeszcze żadnych alertów.</small>}
+          <div className="priceRules">
+            {IPHONE_MODELS.map((item) => {
+              const rule = rules.find((current) => current.model === item);
+              return (
+                <div className="priceRule" key={item}>
+                  <strong>{item}</strong>
+                  <span className="currentPrice">
+                    {rule ? `Ustawiono: ${rule.maxPrice.toLocaleString("pl-PL")} zł` : "Nie ustawiono"}
+                  </span>
+                  <input
+                    inputMode="numeric"
+                    value={draftPrices[item] ?? ""}
+                    onChange={(e) => setDraftPrices((current) => ({
+                      ...current,
+                      [item]: e.target.value.replace(/\D/g, ""),
+                    }))}
+                    placeholder="Brak ceny"
+                    aria-label={`Maksymalna cena dla ${item}`}
+                  />
+                  <button onClick={() => saveRule(item)} disabled={!draftPrices[item]}>
+                    Zapisz
+                  </button>
+                  {rule && (
+                    <button className="removeRule" onClick={() => removeRule(item)} aria-label={`Usuń alert dla ${item}`}>
+                      ×
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
           <button className="notify" onClick={enableNotifications}>
             Włącz powiadomienia systemowe
