@@ -1,72 +1,150 @@
 import "server-only";
-import { FieldValue, Timestamp } from "firebase-admin/firestore";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { Offer } from "./olx";
-import { firestore } from "./firebase-admin";
 
-const monitorRef = () => firestore().collection("flippyConfig").doc("monitor");
-const rulesRef = () => firestore().collection("flippyConfig").doc("alertRules");
-const offerRef = (id: string) => firestore().collection("processedOffers").doc(id);
+type StoredOffer = {
+  offerId: string;
+  title: string;
+  model: string;
+  price: number | null;
+  priceLabel: string;
+  url: string;
+  location: string;
+  publishedAt: string | null;
+  status: string;
+  processedAt: string;
+  notifiedAt?: string;
+};
+
+type Store = {
+  initialized: boolean;
+  signature: string | null;
+  alertRules: Record<string, number>;
+  processedOffers: Record<string, StoredOffer>;
+};
+
+const dataDirectory = path.join(process.cwd(), "data");
+const storePath = path.join(dataDirectory, "flippy.json");
+let writeQueue = Promise.resolve();
+
+const emptyStore = (): Store => ({
+  initialized: false,
+  signature: null,
+  alertRules: {},
+  processedOffers: {},
+});
+
+async function readStore(): Promise<Store> {
+  try {
+    const value = JSON.parse(await readFile(storePath, "utf8")) as Partial<Store>;
+    return {
+      initialized: value.initialized === true,
+      signature: typeof value.signature === "string" ? value.signature : null,
+      alertRules: value.alertRules ?? {},
+      processedOffers: value.processedOffers ?? {},
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return emptyStore();
+  }
+}
+
+async function writeStore(store: Store) {
+  await mkdir(dataDirectory, { recursive: true });
+  const temporaryPath = `${storePath}.${process.pid}.tmp`;
+  await writeFile(temporaryPath, `${JSON.stringify(store, null, 2)}\n`, "utf8");
+  await rename(temporaryPath, storePath);
+}
+
+async function updateStore(update: (store: Store) => void) {
+  const operation = writeQueue.then(async () => {
+    const store = await readStore();
+    update(store);
+    await writeStore(store);
+  });
+  writeQueue = operation.catch(() => undefined);
+  await operation;
+}
 
 export async function isInitialized() {
-  return (await monitorRef().get()).data()?.initialized === true;
+  return (await readStore()).initialized;
 }
 
 export async function initialize() {
-  await monitorRef().set(
-    { initialized: true, initializedAt: FieldValue.serverTimestamp() },
-    { merge: true },
-  );
+  await updateStore((store) => { store.initialized = true; });
 }
 
-function offerDocument(offer: Offer, status: string) {
+function offerDocument(offer: Offer, status: string): StoredOffer {
   return {
     offerId: offer.id, title: offer.title, model: offer.model,
     price: offer.priceValue, priceLabel: offer.price, url: offer.url,
     location: offer.location, publishedAt: offer.publishedAt,
-    status, processedAt: FieldValue.serverTimestamp(),
+    status, processedAt: new Date().toISOString(),
   };
 }
 
 export async function markSeen(offer: Offer) {
-  const db = firestore();
-  const ref = offerRef(offer.id);
-  return db.runTransaction(async (transaction) => {
-    if ((await transaction.get(ref)).exists) return false;
-    transaction.set(ref, offerDocument(offer, "sending"));
-    return true;
+  let marked = false;
+  const operation = writeQueue.then(async () => {
+    const store = await readStore();
+    if (store.processedOffers[offer.id]) return;
+    store.processedOffers[offer.id] = offerDocument(offer, "sending");
+    marked = true;
+    await writeStore(store);
   });
+  writeQueue = operation.catch(() => undefined);
+  await operation;
+  return marked;
 }
 
 export async function markNotified(id: string) {
-  await offerRef(id).set({ status: "notified", notifiedAt: FieldValue.serverTimestamp() }, { merge: true });
+  await updateStore((store) => {
+    const offer = store.processedOffers[id];
+    if (offer) {
+      offer.status = "notified";
+      offer.notifiedAt = new Date().toISOString();
+    }
+  });
 }
 
 export async function forget(id: string) {
-  await offerRef(id).delete();
+  await updateStore((store) => { delete store.processedOffers[id]; });
 }
 
 export async function getSignature() {
-  return (await monitorRef().get()).data()?.signature as string | undefined ?? null;
+  return (await readStore()).signature;
 }
 
 export async function setSignature(value: string) {
-  await monitorRef().set({ signature: value, checkedAt: FieldValue.serverTimestamp() }, { merge: true });
+  await updateStore((store) => { store.signature = value; });
 }
 
 export async function getAlertRules(): Promise<Record<string, number> | null> {
-  return (await rulesRef().get()).data()?.rules as Record<string, number> | undefined ?? null;
+  const rules = (await readStore()).alertRules;
+  return Object.keys(rules).length ? rules : null;
 }
 
 export async function setAlertRules(value: Record<string, number>) {
-  await rulesRef().set({ rules: value, updatedAt: FieldValue.serverTimestamp() });
+  await updateStore((store) => { store.alertRules = value; });
 }
 
 export type Deal = { offerId:string; title:string; model:string; price:number; priceLabel:string; url:string; location:string; publishedAt:string|null; notifiedAt:string|null };
 export async function getDeals(): Promise<Deal[]> {
-  const snapshot = await firestore().collection("processedOffers").orderBy("notifiedAt", "desc").limit(100).get();
-  return snapshot.docs.map((document) => {
-    const data = document.data();
-    const notifiedAt = data.notifiedAt as Timestamp | undefined;
-    return { offerId:String(data.offerId ?? document.id), title:String(data.title ?? ""), model:String(data.model ?? "Inny iPhone"), price:Number(data.price ?? 0), priceLabel:String(data.priceLabel ?? `${data.price ?? 0} zł`), url:String(data.url ?? ""), location:String(data.location ?? "Lokalizacja niepodana"), publishedAt:typeof data.publishedAt === "string" ? data.publishedAt : null, notifiedAt:notifiedAt ? notifiedAt.toDate().toISOString() : null };
-  });
+  const offers = Object.values((await readStore()).processedOffers);
+  return offers
+    .filter((offer) => offer.status === "notified")
+    .sort((a, b) => (b.notifiedAt ?? "").localeCompare(a.notifiedAt ?? ""))
+    .slice(0, 100)
+    .map((offer) => ({
+      offerId: offer.offerId,
+      title: offer.title,
+      model: offer.model,
+      price: offer.price ?? 0,
+      priceLabel: offer.priceLabel,
+      url: offer.url,
+      location: offer.location,
+      publishedAt: offer.publishedAt,
+      notifiedAt: offer.notifiedAt ?? null,
+    }));
 }
